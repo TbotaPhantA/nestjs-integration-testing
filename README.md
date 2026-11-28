@@ -4,17 +4,6 @@ Integration tests should exercise the real HTTP layer, the real DI graph, real S
 
 This reference shows a different approach: **one app per test file, in-process HTTP, a real Postgres, and a transaction that rolls back after every mutating test**. No mocks, no truncation, no per-test boots.
 
-## The speed model at a glance
-
-| Cost | Typical setup | This repo |
-| --- | --- | --- |
-| App boot | once per test | once per file |
-| HTTP transport | TCP via supertest | `app.inject()` in-process |
-| DB cleanup | truncate + reseed | transaction rollback |
-| Parallelism | serial | `describe.concurrent` |
-| Postgres durability | full | `fsync=off`, tmpfs, minimal WAL |
-| Time | real clock | frozen `Date` |
-
 ## Boot once per file
 
 `createTestSuite` lazily boots the app the first time `context()` is called and reuses it for the whole file. Each Vitest worker gets its own app and connection pool.
