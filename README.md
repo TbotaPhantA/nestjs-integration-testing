@@ -1,8 +1,8 @@
 # Fast & efficient integration testing in NestJS
 
-Integration tests should exercise the real HTTP layer, the real DI graph, real SQL, and real event writes. They usually don't, because booting an app per test and cleaning the database between tests is slow.
+Integration tests should exercise the real HTTP layer, the real DI graph, real SQL, and real event writes. They usually don't, because booting an app per test file and cleaning the database between tests is slow.
 
-This reference shows a different approach: **one app per test file, in-process HTTP, a real Postgres, and a transaction that rolls back after every mutating test**. No mocks, no truncation, no per-test boots.
+This reference shows a different approach: **one app per test file, in-process HTTP, a real Postgres, and a transaction that rolls back after every mutating test**. No mocks, no truncation.
 
 ## Boot once per file
 
