@@ -14,6 +14,18 @@ export interface EventMatchContext {
   aggregateId: string;
 }
 
+export async function readProductEventHistory({
+  txHost,
+  aggregateId,
+}: EventMatchContext) {
+  const events = await txHost.tx.getRepository(ProductEventEntity).find({
+    where: { aggregateId },
+    order: { messageId: 'ASC' },
+  });
+
+  return events.map(({ messageId: _messageId, ...event }) => event);
+}
+
 export interface ProductDBExpectation {
   toStrictEqual(expected: ProductEntity | null): Promise<void>;
 }

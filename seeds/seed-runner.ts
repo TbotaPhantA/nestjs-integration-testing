@@ -1,6 +1,8 @@
 import appDataSource from '../migrations/config/data-source.js';
+import { assertIntegrationDatabase } from '../test/shared/testing/integration-database.js';
 import { seedOrder } from './fixtures/_order.js';
 
+assertIntegrationDatabase();
 await up();
 
 async function up() {

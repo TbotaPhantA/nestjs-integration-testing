@@ -1,12 +1,12 @@
 # Fast & efficient integration testing in NestJS
 
-Integration tests should exercise the real HTTP layer, the real DI graph, real SQL, and real event writes. They usually don't, because booting an app per test file and cleaning the database between tests is slow.
+Integration tests should exercise the real HTTP layer, the real DI graph, real SQL, and real event writes. Booting an app for every case and resetting the database between cases adds overhead.
 
 This reference shows a different approach: **one app per test file, in-process HTTP, a real Postgres, and a transaction that rolls back after every mutating test**. No mocks, no truncation.
 
 ## Boot once per file
 
-`createTestSuite` lazily boots the app the first time `context()` is called and reuses it for the whole file. Each Vitest worker gets its own app and connection pool.
+`createTestSuite` lazily boots the app the first time `context()` is called and reuses it for the whole file. Each running integration file has its own app and connection pool. The harness owns the pool so it can also close it after partial startup.
 
 ```ts
 const testApp = createTestSuite({
@@ -29,7 +29,7 @@ See `test/shared/testing/test-suite.ts`.
 
 ## In-process HTTP
 
-Requests go through Fastify's `app.inject()`, so there is no socket and no network overhead, but the request still travels through the full NestJS pipeline: routing, pipes, validation, controller, service, repository.
+Requests go through Fastify's `app.inject()` without opening a listening socket. They still exercise routing, validation, controllers, services, and repositories. The global validation pipe is registered in `AppModule`, so production and the integration app use the same request validation.
 
 A per-controller client hides the transport details and parses success bodies into DTOs:
 
@@ -62,7 +62,7 @@ export async function isolateInTransaction(callback, txHost) {
 }
 ```
 
-Repositories read and write through `txHost.tx`, and the service methods use `@Transactional(Propagation.Nested)`. Nested transactions join the outer test transaction, so every insert and update is rolled back when the callback finishes.
+Repositories that participate in rollback must read and write through `txHost.tx`. Service methods use `@Transactional(Propagation.Nested)`, which uses a savepoint when the outer test transaction is active. Await all work inside the rollback callback. Writes that use a separate connection do not participate in this transaction.
 
 No `TRUNCATE`, no re-seeding, no ordering dependencies.
 
@@ -70,17 +70,18 @@ See `test/shared/utils/isolateInTransaction.ts`.
 
 ## Deterministic fixtures
 
-Fixtures are committed seed rows, not per-test inserts. Their ids are derived from the fixture name, so the seed runner and the tests agree without a registry:
+The named baseline fixtures are committed seed rows. Their IDs are derived from the fixture name, so the seed runner and the tests agree without a registry:
 
 ```ts
-const { id } = ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result;
+const baseline = ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result;
+const request = { productId: baseline.id, quantity: baseline.quantity };
 ```
 
-Builders provide `defaultAll()`, `.with({...})`, and `.omit(...)`, and the same builders produce both request bodies and expected values. That makes `toStrictEqual` the natural assertion style.
+Use the named baseline for unchanged fields, and make the operation's inputs and expected changes explicit. Builders return fresh instances and are useful for expected entities and DTOs.
 
 - Seed runner: `seeds/seed-runner.ts` (upserts rows back to fixture defaults).
 - Entity and DTO builders: `test/shared/fixtures/builders/`.
-- `make seeds-up` refreshes the committed fixtures.
+- `make seeds-up` restores the declared rows. It does not remove unrelated rows or reset event history.
 
 ## Frozen time
 
@@ -104,45 +105,49 @@ describe.concurrent(ProductController.name, () => {
 });
 ```
 
-Each concurrent test gets its own CLS transaction and pooled connection. The default `DB_POOL_SIZE` is intentionally small; a file that needs more headroom passes `poolSize` to `createTestSuite`, which overrides it before the app boots.
+Each concurrent write test holds one pooled connection until its rollback completes. Read-only tests use a connection only while querying. Vitest's file workers and case concurrency control how much work is scheduled; `DB_POOL_SIZE` and the optional per-file `poolSize` control connections. PostgreSQL can serialize concurrent writes to the same seed row even without explicit locks.
 
 ## Putting it together
 
-A condensed mutating test:
+The [create spec](test/integration/inventory/products-controller/create.integration-spec.ts) is the example to copy. A condensed version:
 
 ```ts
 it.concurrent('creates a product and records an event', async () => {
   await isolateInTransaction(async () => {
-    // 1. Build the request from the same defaults as the expected output.
-    const requestBody = ProductDtoBuilder.defaultAll().result;
+    const requestBody = {
+      name: 'Desk lamp',
+      description: 'Adjustable reading lamp',
+      quantity: 3,
+    } satisfies CreateProductDto;
 
-    // 2. Call the real endpoint in-process.
     const { body } = await productsClient(app)
       .create(requestBody)
       .expectStatus(HttpStatus.CREATED);
 
-    // 3. Build expectations, including the generated id.
-    const id = body.id;
-    const expectedEntity = ProductEntityBuilder.defaultAll().with({ id }).result;
-    const expectedEvent = ProductEventEntityBuilder.defaultAll().with({
-      eventName: ProductEventNameEnum.PRODUCT_WAS_CREATED,
-      aggregateId: id,
-      createdAt: now,
-      value: body,
+    const { id } = body;
+    const timestamp = now.toISOString();
+    const expectedResponse = ProductDtoBuilder.defaultAll().with({
+      ...requestBody, id, createdAt: timestamp, updatedAt: timestamp, removedAt: null,
+    }).result;
+    const expectedEntity = ProductEntityBuilder.defaultAll().with({
+      ...requestBody, id, createdAt: now, updatedAt: now, removedAt: null,
     }).result;
 
-    // 4. Assert the response, the row, and the event.
-    expect(body).toStrictEqual(
-      ProductDtoBuilder.defaultAll().with({ id }).result,
-    );
+    expect(body).toStrictEqual(expectedResponse);
     await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-    await expectProductEventInDB({ txHost, aggregateId: id })
-      .toStrictEqual(expectedEvent);
+    expect(await readProductEventHistory({ txHost, aggregateId: id })).toStrictEqual([
+      {
+        eventName: ProductEventNameEnum.PRODUCT_WAS_CREATED,
+        aggregateId: id,
+        createdAt: now,
+        value: expectedResponse,
+      },
+    ]);
   }, txHost);
 });
 ```
 
-DB assertions also read through `txHost.tx`, so they see the uncommitted writes from the same transaction. See `test/shared/testing/expectations.ts`.
+DB assertions read through `txHost.tx`, so they see the uncommitted writes. Check the full event list for a new aggregate. For a seeded aggregate, compare event history before and after the operation to assert a single append or no change. See `test/shared/testing/expectations.ts`.
 
 ## Read-only vs mutating tests
 
@@ -156,7 +161,7 @@ DB assertions also read through `txHost.tx`, so they see the uncommitted writes 
 - Freeze at an instant distinct from the fixture when updating a seeded row.
 - Raise the pool per file with `poolSize`; don't inflate the global setting.
 - Import with `.js` extensions (ESM + `nodenext`).
-- Sequences and DDL do not roll back — use deterministic fixture ids where identity matters.
+- PostgreSQL sequence values are not rolled back; don't assert gapless generated IDs.
 - Don't share mutable in-memory state across concurrent tests.
 
 ## Running the tests
@@ -168,7 +173,7 @@ make test-int FILES="test/integration/inventory/products-controller/products.int
 npm test                                     # unit tests only
 ```
 
-`make test-int` loads `.env` via `--env-file`; integration tests require a running Postgres.
+`make test-int` loads `.env` via `--env-file`. Use a disposable Postgres instance and set `DB_NAME` to `nestjs-integration-testing` or `nestjs-integration-testing-<suffix>` (lowercase letters, digits, and hyphen-separated segments). Leave `DB_SYNCHRONIZE` disabled and use migrations to set up the schema. The name check catches accidental configuration; use credentials scoped to the test environment to keep it separate from other databases.
 
 ## Limitations
 

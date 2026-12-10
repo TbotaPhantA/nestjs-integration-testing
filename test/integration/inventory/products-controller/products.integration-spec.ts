@@ -1,23 +1,24 @@
-import { afterAll, beforeAll, describe, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HttpStatus } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { TransactionHost } from '@nestjs-cls/transactional';
 import type { TransactionalAdapterTypeOrm } from '@nestjs-cls/transactional-adapter-typeorm';
 import { ProductController } from '../../../../src/inventory/product.controller.js';
 import { ProductEventNameEnum } from '../../../../src/inventory/entities/productEvent.entity.js';
-import { ProductEntity } from '../../../../src/inventory/entities/product.entity.js';
+import type { ProductEntity } from '../../../../src/inventory/entities/product.entity.js';
+import type { ProductResponseDto } from '../../../../src/inventory/dto/productResponseDto.js';
 import { productsClient } from '../../../shared/clients/products.client.js';
 import { createTestSuite } from '../../../shared/testing/test-suite.js';
 import { isolateInTransaction } from '../../../shared/utils/isolateInTransaction.js';
 import {
-  expectProductEventInDB,
   expectProductInDB,
+  readProductEventHistory,
 } from '../../../shared/testing/expectations.js';
 import { ProductDtoBuilder } from '../../../shared/fixtures/builders/inventory/dto/productDto.builder.js';
 import {
   ProductEntityBuilder,
+  ProductFixtureNames,
 } from '../../../shared/fixtures/builders/inventory/entities/productEntity.builder.js';
-import { ProductEventEntityBuilder } from '../../../shared/fixtures/builders/inventory/entities/productEventEntity.builder.js';
 import { ReDescribeProductDtoBuilder } from '../../../shared/fixtures/builders/inventory/dto/reDescribeProductDto.builder.js';
 import { ChangeQuantityDtoBuilder } from '../../../shared/fixtures/builders/inventory/dto/changeQuantityDto.builder.js';
 import { ErrorResponseBodyBuilder } from '../../../shared/fixtures/builders/inventory/dto/errorResponseBody.builder.js';
@@ -31,6 +32,22 @@ let app: NestFastifyApplication;
 let txHost: TransactionHost<TransactionalAdapterTypeOrm>;
 let now: Date;
 
+const ABSENT_PRODUCT_ID = '9999889999';
+const seededProduct = () =>
+  ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result;
+
+function expectedProductResponse(product: ProductEntity): ProductResponseDto {
+  return ProductDtoBuilder.defaultAll().with({
+    id: product.id,
+    name: product.name,
+    description: product.description,
+    quantity: product.quantity,
+    createdAt: product.createdAt.toISOString(),
+    updatedAt: product.updatedAt.toISOString(),
+    removedAt: product.removedAt?.toISOString() ?? null,
+  }).result;
+}
+
 describe.concurrent(ProductController.name, () => {
   beforeAll(async () => {
     ({ app, txHost, now } = await testApp.context());
@@ -42,22 +59,19 @@ describe.concurrent(ProductController.name, () => {
 
   describe.concurrent(ProductController.prototype.findById.name, () => {
     it.concurrent('returns the seeded product by id', async () => {
-      const { id } = ProductEntityBuilder['DEFAULT_PRODUCT'].result;
-      const expectedResponse = ProductDtoBuilder.defaultAll().with({
-        id,
-      }).result;
+      const baseline = seededProduct();
 
       const { body } = await productsClient(app)
-        .findById(id)
+        .findById(baseline.id)
         .expectStatus(HttpStatus.OK);
-      expect(body).toEqual(expectedResponse);
+      expect(body).toStrictEqual(expectedProductResponse(baseline));
     });
 
     describe.concurrent('unhappy path', () => {
       it.concurrent(
         'returns Bad Request when the product does not exist',
         async () => {
-          const nonExistentProductId = '9999889999';
+          const nonExistentProductId = ABSENT_PRODUCT_ID;
           const expectedErrorBody = ErrorResponseBodyBuilder.defaultAll().with({
             statusCode: HttpStatus.BAD_REQUEST,
             message: `Product ${nonExistentProductId} not found!`,
@@ -75,31 +89,30 @@ describe.concurrent(ProductController.name, () => {
   describe.concurrent(ProductController.prototype.reDescribe.name, () => {
     it.concurrent('should successfully redescribe a product', async () => {
       await isolateInTransaction(async () => {
-        const { id } = ProductEntityBuilder['DEFAULT_PRODUCT'].result;
+        const baseline = seededProduct();
+        const { id } = baseline;
+        const eventContext = { txHost, aggregateId: id };
+        const history = await readProductEventHistory(eventContext);
         const changes = {
           name: 'name2',
           description: 'description2',
-        } satisfies Partial<ProductEntity>;
+        };
         const requestBody = ReDescribeProductDtoBuilder.defaultAll().with({
           ...changes,
           productId: id,
         }).result;
-        const expectedResponse = ProductDtoBuilder.defaultAll().with({
-          ...changes,
-          id,
-          updatedAt: now.toISOString(),
-        }).result;
         const expectedEntity = ProductEntityBuilder.defaultAll().with({
+          ...baseline,
           ...changes,
-          id,
           updatedAt: now,
         }).result;
-        const expectedEvent = ProductEventEntityBuilder.defaultAll().with({
+        const expectedResponse = expectedProductResponse(expectedEntity);
+        const expectedEvent = {
           aggregateId: id,
           eventName: ProductEventNameEnum.PRODUCT_WAS_RE_DESCRIBED,
           createdAt: now,
           value: expectedResponse,
-        }).result;
+        };
 
         const { body } = await productsClient(app)
           .reDescribe(requestBody)
@@ -107,10 +120,10 @@ describe.concurrent(ProductController.name, () => {
 
         expect(body).toStrictEqual(expectedResponse);
         await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-        await expectProductEventInDB({
-          txHost,
-          aggregateId: id,
-        }).toStrictEqual(expectedEvent);
+        expect(await readProductEventHistory(eventContext)).toStrictEqual([
+          ...history,
+          expectedEvent,
+        ]);
       }, txHost);
     });
 
@@ -119,7 +132,7 @@ describe.concurrent(ProductController.name, () => {
         'returns Bad Request when the product does not exist',
         async () => {
           await isolateInTransaction(async () => {
-            const nonExistentProductId = '9999889999';
+            const nonExistentProductId = ABSENT_PRODUCT_ID;
             const requestBody = ReDescribeProductDtoBuilder.defaultAll().with({
               productId: nonExistentProductId,
             }).result;
@@ -140,85 +153,73 @@ describe.concurrent(ProductController.name, () => {
   });
 
   describe.concurrent(ProductController.prototype.changeQuantity.name, () => {
-    it.concurrent('should not change quantity', async () => {
-      await isolateInTransaction(async () => {
-        const { id } = ProductEntityBuilder['DEFAULT_PRODUCT'].result;
+    it.concurrent(
+      'setting the current quantity leaves the row and event history unchanged',
+      async () => {
+        await isolateInTransaction(async () => {
+          const baseline = seededProduct();
+          const { id, quantity } = baseline;
+          const eventContext = { txHost, aggregateId: id };
+          const history = await readProductEventHistory(eventContext);
 
-        const requestBody = ChangeQuantityDtoBuilder.defaultAll().with({
-          quantity: 5, // same quantity as in fixture
-          productId: id,
-        }).result;
-        const expectedResponse = ProductDtoBuilder.defaultAll().with({
-          id,
-        }).result;
-        const expectedEntity = ProductEntityBuilder.defaultAll().with({
-          id,
-        }).result;
-        const expectedEvent = null;
+          const { body } = await productsClient(app)
+            .changeQuantity({ productId: id, quantity })
+            .expectStatus(HttpStatus.OK);
 
-        const { body } = await productsClient(app)
-          .changeQuantity(requestBody)
-          .expectStatus(HttpStatus.OK);
-
-        expect(body).toStrictEqual(expectedResponse);
-        await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-        await expectProductEventInDB({
-          txHost,
-          aggregateId: id,
-        }).toStrictEqual(expectedEvent);
-      }, txHost);
-    });
+          expect(body).toStrictEqual(expectedProductResponse(baseline));
+          await expectProductInDB({ txHost, id }).toStrictEqual(baseline);
+          expect(await readProductEventHistory(eventContext)).toStrictEqual(
+            history,
+          );
+        }, txHost);
+      },
+    );
 
     const testCases = [
       {
-        toString: () => '1 should successfully increase the quantity',
-        changes: { quantity: 100 } satisfies Partial<ProductEntity>,
+        name: 'records a quantity increase',
+        quantity: 100,
         expectedEventName: ProductEventNameEnum.PRODUCT_QUANTITY_WAS_INCREASED,
       },
       {
-        toString: () => '2 should successfully reduce the quantity',
-        changes: { quantity: 1 } satisfies Partial<ProductEntity>,
+        name: 'records a quantity reduction',
+        quantity: 1,
         expectedEventName: ProductEventNameEnum.PRODUCT_QUANTITY_WAS_REDUCED,
       },
     ];
 
     it.concurrent.each(testCases)(
-      '%s',
-      async ({ changes, expectedEventName }) => {
+      '$name (to $quantity)',
+      async ({ quantity, expectedEventName }) => {
         await isolateInTransaction(async () => {
-          const { id } = ProductEntityBuilder['DEFAULT_PRODUCT'].result;
+          const baseline = seededProduct();
+          const { id } = baseline;
+          const eventContext = { txHost, aggregateId: id };
+          const history = await readProductEventHistory(eventContext);
 
-          const requestBody = ChangeQuantityDtoBuilder.defaultAll().with({
-            ...changes,
-            productId: id,
-          }).result;
-          const expectedResponse = ProductDtoBuilder.defaultAll().with({
-            ...changes,
-            id,
-            updatedAt: now.toISOString(),
-          }).result;
           const expectedEntity = ProductEntityBuilder.defaultAll().with({
-            ...changes,
-            id,
+            ...baseline,
+            quantity,
             updatedAt: now,
           }).result;
-          const expectedEvent = ProductEventEntityBuilder.defaultAll().with({
+          const expectedResponse = expectedProductResponse(expectedEntity);
+          const expectedEvent = {
             aggregateId: id,
             eventName: expectedEventName,
             createdAt: now,
             value: expectedResponse,
-          }).result;
+          };
 
           const { body } = await productsClient(app)
-            .changeQuantity(requestBody)
+            .changeQuantity({ productId: id, quantity })
             .expectStatus(HttpStatus.OK);
 
           expect(body).toStrictEqual(expectedResponse);
           await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-          await expectProductEventInDB({
-            txHost,
-            aggregateId: id,
-          }).toStrictEqual(expectedEvent);
+          expect(await readProductEventHistory(eventContext)).toStrictEqual([
+            ...history,
+            expectedEvent,
+          ]);
         }, txHost);
       },
     );
@@ -228,7 +229,7 @@ describe.concurrent(ProductController.name, () => {
         'returns Bad Request when the product does not exist',
         async () => {
           await isolateInTransaction(async () => {
-            const nonExistentProductId = '9999889999';
+            const nonExistentProductId = ABSENT_PRODUCT_ID;
             const requestBody = ChangeQuantityDtoBuilder.defaultAll().with({
               productId: nonExistentProductId,
             }).result;
@@ -251,24 +252,23 @@ describe.concurrent(ProductController.name, () => {
   describe.concurrent(ProductController.prototype.delete.name, () => {
     it.concurrent('should successfully delete a product', async () => {
       await isolateInTransaction(async () => {
-        const { id } = ProductEntityBuilder['DEFAULT_PRODUCT'].result;
+        const baseline = seededProduct();
+        const { id } = baseline;
+        const eventContext = { txHost, aggregateId: id };
+        const history = await readProductEventHistory(eventContext);
 
-        const expectedResponse = ProductDtoBuilder.defaultAll().with({
-          id,
-          updatedAt: now.toISOString(),
-          removedAt: now.toISOString(),
-        }).result;
         const expectedEntity = ProductEntityBuilder.defaultAll().with({
-          id,
+          ...baseline,
           updatedAt: now,
           removedAt: now,
         }).result;
-        const expectedEvent = ProductEventEntityBuilder.defaultAll().with({
+        const expectedResponse = expectedProductResponse(expectedEntity);
+        const expectedEvent = {
           aggregateId: id,
           eventName: ProductEventNameEnum.PRODUCT_WAS_DELETED,
           createdAt: now,
           value: expectedResponse,
-        }).result;
+        };
 
         const { body } = await productsClient(app)
           .delete(id)
@@ -276,10 +276,10 @@ describe.concurrent(ProductController.name, () => {
 
         expect(body).toStrictEqual(expectedResponse);
         await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-        await expectProductEventInDB({
-          txHost,
-          aggregateId: id,
-        }).toStrictEqual(expectedEvent);
+        expect(await readProductEventHistory(eventContext)).toStrictEqual([
+          ...history,
+          expectedEvent,
+        ]);
       }, txHost);
     });
 
@@ -288,7 +288,7 @@ describe.concurrent(ProductController.name, () => {
         'returns Bad Request when the product does not exist',
         async () => {
           await isolateInTransaction(async () => {
-            const nonExistentProductId = '9999889999';
+            const nonExistentProductId = ABSENT_PRODUCT_ID;
             const expectedErrorBody =
               ErrorResponseBodyBuilder.defaultAll().with({
                 statusCode: HttpStatus.BAD_REQUEST,

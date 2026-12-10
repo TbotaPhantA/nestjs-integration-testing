@@ -33,12 +33,12 @@ All `.ts` files import with `.js` extensions — required by `moduleResolution: 
 - Spin up the app with `const testApp = createTestSuite({ freezeDate?: string })` from `test/shared/testing/test-suite.ts`; call `await testApp.teardown()` in `afterAll`
 - **Write tests** (mutating DB) use `it.concurrent` and wrap the body in `isolateInTransaction(async () => {...}, txHost)` from `test/shared/utils/isolateInTransaction.ts` — the body runs inside a DB transaction that rolls back, preventing test pollution. Fetch the context with `await testApp.context()` which returns `{ app, txHost, now }`
 - **Read-only tests** (asserting against committed seed rows) use `it.concurrent` and fetch the context with `await testApp.context()`
-- Concurrency is opt-in: wrap a block in `describe.concurrent`. Each test *file* runs in its own worker with its own app + connection pool, so within-file parallelism is capped by the pool size (`DB_POOL_SIZE`); across files it's free
-- A single file can raise its own pool headroom for concurrent tests by passing `poolSize` to the suite: `createTestSuite({ freezeDate?, poolSize? })` — this overrides `DB_POOL_SIZE` before the app boots (each file has its own fork, so the override never leaks across files). Files that omit it keep `.env`'s `DB_POOL_SIZE`
+- Concurrency is opt-in: wrap a block in `describe.concurrent`. Each running file owns an app and connection pool. Vitest schedules files and concurrent cases; pools cap database connections, and concurrent writes to the same seed row can still serialize
+- Pass `poolSize` to `createTestSuite({ freezeDate?, poolSize? })` to size a particular file's pool without mutating `DB_POOL_SIZE`. Files that omit it use the configured pool size
 - `freezeDate` fakes `Date` for the whole file (one frozen clock). Tests derive expected timestamps from the `now` in the testApp context; fixtures carry UTC instants
 - Write flows that **modify a seeded row** must freeze at an instant *distinct* from the fixture's — meeting the seed's timestamp makes TypeORM regenerate the update-date as real time. `re-describe` therefore freezes at `2000-01-02` while the seed carries `2000-01-01`
 - HTTP calls go through per-controller clients (e.g. `productsClient(app)` from `test/shared/clients/products.client.ts`), which encapsulate method, path, and DTO parsing
-- Assertions use the native vitest `expect`: `toStrictEqual`/`toEqual` for HTTP responses, DTOs, and status codes (e.g. `expect(response.statusCode).toStrictEqual(HttpStatus.OK)`); DB state goes through `expectProductInDB({ txHost, id })` and `expectProductEventInDB({ txHost, aggregateId })` (from `test/shared/testing/expectations.ts`) — the chainable helper loads the row from the transaction itself and asserts with native `expect(actual).toStrictEqual(expected)` (`expectProductEventInDB` ignores `messageId`), keeping failure output identical to native vitest
+- Assert the HTTP response, persisted row (`expectProductInDB({ txHost, id })`), and event history (`readProductEventHistory({ txHost, aggregateId })`) separately. Compare the full event list for a new aggregate, or compare the before and after lists for seeded aggregates. The history helper orders by `messageId` and omits the generated IDs from the returned payloads
 - Committed seed rows are a deliberate, Rails-fixtures-style pattern: `findById`-style reads reference `ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result` whose deterministic `id` is `hashInt2(fixtureName)`. Seeding stays a dev-ops prerequisite (`make local-infra-up` / `make seeds-up`)
 
 ## Test fixtures
@@ -54,7 +54,7 @@ All `.ts` files import with `.js` extensions — required by `moduleResolution: 
 
 ## Database / migrations
 
-- `.env` is gitignored — a committed example lives at root (PORT=4444, DB_PORT=5444, DB_POOL_SIZE=2)
+- `.env` is gitignored. Use a disposable PostgreSQL instance, `DB_NAME=nestjs-integration-testing` (or `nestjs-integration-testing-<suffix>`), and leave `DB_SYNCHRONIZE` disabled
 - `make autogenerate-migrations name=X` generates a migration diff from the live DB
 - `make migrations-up` / `make migrations-down` to apply/revert
 - `DB_POOL_SIZE=2` in `.env` is intentionally low for test isolation — do not increase without understanding parallel test impact
