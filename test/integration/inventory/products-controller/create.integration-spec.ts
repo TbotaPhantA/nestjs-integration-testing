@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HttpStatus } from '@nestjs/common';
-import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { TransactionHost } from '@nestjs-cls/transactional';
 import type { TransactionalAdapterTypeOrm } from '@nestjs-cls/transactional-adapter-typeorm';
 import { ProductController } from '../../../../src/inventory/product.controller.js';
 import { ProductEventNameEnum } from '../../../../src/inventory/entities/productEvent.entity.js';
 import type { CreateProductDto } from '../../../../src/inventory/dto/createProduct.dto.js';
-import { productsClient } from '../../../shared/clients/products.client.js';
-import { createTestSuite } from '../../../shared/testing/test-suite.js';
+import {
+  createTestSuite,
+  type TestApp,
+} from '../../../shared/testing/test-suite.js';
 import { isolateInTransaction } from '../../../shared/utils/isolateInTransaction.js';
 import {
   expectEventHistory,
@@ -18,7 +19,7 @@ import { ProductEntityBuilder } from '../../../shared/fixtures/builders/inventor
 
 const testApp = createTestSuite({ freezeDate: '2000-01-03T00:00:00.000Z' });
 
-let app: NestFastifyApplication;
+let app: TestApp;
 let txHost: TransactionHost<TransactionalAdapterTypeOrm>;
 let now: Date;
 
@@ -42,7 +43,7 @@ describe.concurrent(ProductController.name, () => {
             quantity: 3,
           } satisfies CreateProductDto;
 
-          const { body } = await productsClient(app)
+          const { body } = await app
             .create(requestBody)
             .expectStatus(HttpStatus.CREATED);
 

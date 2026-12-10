@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, it } from 'vitest';
 import { HttpStatus } from '@nestjs/common';
-import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { TransactionHost } from '@nestjs-cls/transactional';
 import type { TransactionalAdapterTypeOrm } from '@nestjs-cls/transactional-adapter-typeorm';
 import { ProductController } from '../../../../src/inventory/product.controller.js';
 import { ProductEventNameEnum } from '../../../../src/inventory/entities/productEvent.entity.js';
 import type { ProductEntity } from '../../../../src/inventory/entities/product.entity.js';
-import { productsClient } from '../../../shared/clients/products.client.js';
-import { createTestSuite } from '../../../shared/testing/test-suite.js';
+import {
+  createTestSuite,
+  type TestApp,
+} from '../../../shared/testing/test-suite.js';
 import { isolateInTransaction } from '../../../shared/utils/isolateInTransaction.js';
 import {
   expectProductEventInDB,
@@ -101,7 +102,7 @@ const findByIdCases = indices(FIND_BY_ID_CASES).map((i) => ({
   toString: () => `findById #${i}`,
 }));
 
-let app: NestFastifyApplication;
+let app: TestApp;
 let txHost: TransactionHost<TransactionalAdapterTypeOrm>;
 let now: Date;
 
@@ -125,9 +126,7 @@ describe.skip.concurrent(ProductController.name, () => {
           id,
         }).result;
 
-        const { body } = await productsClient(app)
-          .findById(id)
-          .expectStatus(HttpStatus.OK);
+        const { body } = await app.findById(id).expectStatus(HttpStatus.OK);
         expect(body).toEqual(expectedResponse);
       },
     );
@@ -145,7 +144,7 @@ describe.skip.concurrent(ProductController.name, () => {
             quantity,
           }).result;
 
-          const { body } = await productsClient(app)
+          const { body } = await app
             .create(requestBody)
             .expectStatus(HttpStatus.CREATED);
 
@@ -214,7 +213,7 @@ describe.skip.concurrent(ProductController.name, () => {
             value: expectedResponse,
           }).result;
 
-          const { body } = await productsClient(app)
+          const { body } = await app
             .reDescribe(requestBody)
             .expectStatus(HttpStatus.OK);
 
@@ -259,7 +258,7 @@ describe.skip.concurrent(ProductController.name, () => {
             value: expectedResponse,
           }).result;
 
-          const { body } = await productsClient(app)
+          const { body } = await app
             .changeQuantity(requestBody)
             .expectStatus(HttpStatus.OK);
 
@@ -302,7 +301,7 @@ describe.skip.concurrent(ProductController.name, () => {
             value: expectedResponse,
           }).result;
 
-          const { body } = await productsClient(app)
+          const { body } = await app
             .changeQuantity(requestBody)
             .expectStatus(HttpStatus.OK);
 
@@ -336,7 +335,7 @@ describe.skip.concurrent(ProductController.name, () => {
           }).result;
           const expectedEvent = null;
 
-          const { body } = await productsClient(app)
+          const { body } = await app
             .changeQuantity(requestBody)
             .expectStatus(HttpStatus.OK);
 
@@ -377,9 +376,7 @@ describe.skip.concurrent(ProductController.name, () => {
             value: expectedResponse,
           }).result;
 
-          const { body } = await productsClient(app)
-            .delete(id)
-            .expectStatus(HttpStatus.OK);
+          const { body } = await app.delete(id).expectStatus(HttpStatus.OK);
 
           expect(body).toStrictEqual(expectedResponse);
           await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);

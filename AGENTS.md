@@ -37,7 +37,7 @@ All `.ts` files import with `.js` extensions — required by `moduleResolution: 
 - Pass `poolSize` to `createTestSuite({ freezeDate?, poolSize? })` to size a particular file's pool without mutating `DB_POOL_SIZE`. Files that omit it use the configured pool size
 - `freezeDate` fakes `Date` for the whole file (one frozen clock). Tests derive expected timestamps from the `now` in the testApp context; fixtures carry UTC instants
 - Write flows that **modify a seeded row** must freeze at an instant *distinct* from the fixture's — meeting the seed's timestamp makes TypeORM regenerate the update-date as real time. `re-describe` therefore freezes at `2000-01-02` while the seed carries `2000-01-01`
-- HTTP calls go through per-controller clients (e.g. `productsClient(app)` from `test/shared/clients/products.client.ts`), which encapsulate method, path, and DTO parsing
+- HTTP calls use typed methods on the test `app` (e.g. `app.create(dto).expectStatus(HttpStatus.CREATED)`). The harness composes endpoint groups such as `productEndpoints` from `test/shared/clients/products.client.ts`; use `app.inject(...)` for raw requests
 - Assert the HTTP response, persisted row (`expectProductInDB({ txHost, id })`), and event history (`expectEventHistory({ txHost, aggregateId })`) separately. The event expectation compares the complete list in `messageId` order, ignoring generated IDs. The default product seed starts without events, so a single write expects `[expectedEvent]` and a no-op expects `[]`
 - Committed seed rows are a deliberate, Rails-fixtures-style pattern: `findById`-style reads reference `ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result` whose deterministic `id` is `hashInt2(fixtureName)`. Seeding stays a dev-ops prerequisite (`make local-infra-up` / `make seeds-up`)
 
@@ -51,7 +51,7 @@ All `.ts` files import with `.js` extensions — required by `moduleResolution: 
 - Seeding (`seeds/seed-runner.ts`) inserts each seed row with an explicit column list (`.insert().into(entity, columns)`) so the deterministic `id` is written — TypeORM 1.1.1 `save()`/`upsert()` strip generated `@PrimaryGeneratedColumn` values on insert — and uses `.orUpdate(overwriteColumns, conflictTarget)`; re-running `make seeds-up` **overwrites** seeded rows back to fixture defaults
 - Entity builders only carry fixture-name getters; DTO builders expose `defaultAll()` only — expected values in tests are built via `*Builder.defaultAll().with({...})`
 - Default fixtures provide the baseline. Keep corresponding fields aligned across related entity and DTO fixtures so seeded specs only need to override the fixture ID and scenario-specific fields.
-- `test/shared/fixtures/builders/inventory/dto/errorResponseBody.builder.ts` — builds the error payload shape (`{ statusCode, message, error }`) for unhappy-path assertions; `ProductsClient` returns raw parsed JSON for HTTP >= 400, so the body is a plain object that `toStrictEqual` matches against this builder's `.result`
+- `test/shared/fixtures/builders/inventory/dto/errorResponseBody.builder.ts` — builds the error payload shape (`{ statusCode, message, error }`) for unhappy-path assertions; product endpoint methods return plain parsed JSON for HTTP >= 400, so the body can be compared with this builder's `.result`
 
 ## Database / migrations
 

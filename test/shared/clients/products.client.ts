@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import type { HttpStatus } from '@nestjs/common';
-import { NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { plainToInstance } from 'class-transformer';
 import { CreateProductDto } from '../../../src/inventory/dto/createProduct.dto.js';
 import { ProductResponseDto } from '../../../src/inventory/dto/productResponseDto.js';
@@ -40,39 +40,26 @@ export class ProductRequest<R extends ProductResponse> {
   }
 }
 
-export class ProductsClient {
-  constructor(private readonly app: NestFastifyApplication) {}
+export function productEndpoints(inject: NestFastifyApplication['inject']) {
+  return {
+    create: (dto: CreateProductDto) =>
+      new ProductRequest(request('POST', 'products/create', dto)),
+    findById: (id: string) =>
+      new ProductRequest(request('GET', `products/find-by-id/${id}`)),
+    reDescribe: (dto: ReDescribeProductDto) =>
+      new ProductRequest(request('PATCH', 'products/re-describe', dto)),
+    delete: (id: string) =>
+      new ProductRequest(request('DELETE', `products/delete/${id}`)),
+    changeQuantity: (dto: ChangeQuantityDto) =>
+      new ProductRequest(request('PATCH', 'products/change-quantity', dto)),
+  };
 
-  create(dto: CreateProductDto): ProductRequest<ProductResponse> {
-    return new ProductRequest(this.request('POST', 'products/create', dto));
-  }
-
-  findById(id: string): ProductRequest<ProductResponse> {
-    return new ProductRequest(this.request('GET', `products/find-by-id/${id}`));
-  }
-
-  reDescribe(dto: ReDescribeProductDto): ProductRequest<ProductResponse> {
-    return new ProductRequest(
-      this.request('PATCH', 'products/re-describe', dto),
-    );
-  }
-
-  delete(id: string): ProductRequest<ProductResponse> {
-    return new ProductRequest(this.request('DELETE', `products/delete/${id}`));
-  }
-
-  changeQuantity(dto: ChangeQuantityDto): ProductRequest<ProductResponse> {
-    return new ProductRequest(
-      this.request('PATCH', 'products/change-quantity', dto),
-    );
-  }
-
-  private async request(
+  async function request(
     method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     url: string,
     body?: object,
   ): Promise<ProductResponse> {
-    const { statusCode, body: rawBody } = await this.app.inject({
+    const { statusCode, body: rawBody } = await inject({
       method,
       url,
       body,
@@ -92,8 +79,4 @@ export class ProductsClient {
       body: plainToInstance(ProductResponseDto, parsedBody),
     } as ProductSuccessResponse;
   }
-}
-
-export function productsClient(app: NestFastifyApplication): ProductsClient {
-  return new ProductsClient(app);
 }

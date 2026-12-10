@@ -8,10 +8,18 @@ import { TransactionHost } from '@nestjs-cls/transactional';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { vi } from 'vitest';
+import { productEndpoints } from '../clients/products.client.js';
 import { assertIntegrationDatabase } from './integration-database.js';
 
+function createTestApp(nestApp: NestFastifyApplication) {
+  const inject = nestApp.inject.bind(nestApp);
+  return { inject, ...productEndpoints(inject) };
+}
+
+export type TestApp = ReturnType<typeof createTestApp>;
+
 export interface TestAppContext {
-  app: NestFastifyApplication;
+  app: TestApp;
   txHost: TransactionHost<TransactionalAdapterTypeOrm>;
   now: Date;
 }
@@ -127,15 +135,15 @@ export function createTestSuite(options: TestAppOptions = {}): TestSuite {
         .compile();
       resource = moduleRef;
 
-      const app = moduleRef.createNestApplication<NestFastifyApplication>(
+      const nestApp = moduleRef.createNestApplication<NestFastifyApplication>(
         new FastifyAdapter(),
       );
-      resource = app;
-      await app.init();
-      await app.getHttpAdapter().getInstance().ready();
+      resource = nestApp;
+      await nestApp.init();
+      await nestApp.getHttpAdapter().getInstance().ready();
 
-      const txHost = app.get(TransactionHost<TransactionalAdapterTypeOrm>);
-      return { app, txHost, now };
+      const txHost = nestApp.get(TransactionHost<TransactionalAdapterTypeOrm>);
+      return { app: createTestApp(nestApp), txHost, now };
     } catch (error) {
       try {
         await close();

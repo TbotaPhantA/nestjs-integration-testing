@@ -31,17 +31,17 @@ See `test/shared/testing/test-suite.ts`.
 
 Requests go through Fastify's `app.inject()` without opening a listening socket. They still exercise routing, validation, controllers, services, and repositories. The global validation pipe is registered in `AppModule`, so production and the integration app use the same request validation.
 
-A per-controller client hides the transport details and parses success bodies into DTOs:
+The suite exposes a typed `app` facade with endpoint methods that hide the route details and parse success bodies into DTOs:
 
 ```ts
-const { body } = await productsClient(app)
+const { body } = await app
   .findById(id)
   .expectStatus(HttpStatus.OK);
 
 expect(body).toStrictEqual(expectedResponse);
 ```
 
-See `test/shared/clients/products.client.ts`.
+Use `app.inject(...)` for raw requests, for example to send an invalid DTO. The harness composes endpoint groups once per suite; see `test/shared/clients/products.client.ts` for the product routes.
 
 ## Rollback instead of cleanup
 
@@ -120,7 +120,7 @@ it.concurrent('creates a product and records an event', async () => {
       quantity: 3,
     } satisfies CreateProductDto;
 
-    const { body } = await productsClient(app)
+    const { body } = await app
       .create(requestBody)
       .expectStatus(HttpStatus.CREATED);
 
