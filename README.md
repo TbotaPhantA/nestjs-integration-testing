@@ -73,11 +73,11 @@ See `test/shared/utils/isolateInTransaction.ts`.
 The named baseline fixtures are committed seed rows. Their IDs are derived from the fixture name, so the seed runner and the tests agree without a registry:
 
 ```ts
-const baseline = ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result;
-const request = { productId: baseline.id, quantity: baseline.quantity };
+const { id } = ProductEntityBuilder[ProductFixtureNames.DEFAULT_PRODUCT].result;
+const expectedResponse = ProductDtoBuilder.defaultAll().with({ id }).result;
 ```
 
-Use the named baseline for unchanged fields, and make the operation's inputs and expected changes explicit. Builders return fresh instances and are useful for expected entities and DTOs.
+Fixture defaults provide the baseline. Keep corresponding fields aligned across related entity and DTO fixtures, and override only the fixture ID and fields the scenario changes. Builders return fresh instances.
 
 - Seed runner: `seeds/seed-runner.ts` (upserts rows back to fixture defaults).
 - Entity and DTO builders: `test/shared/fixtures/builders/`.
@@ -135,7 +135,7 @@ it.concurrent('creates a product and records an event', async () => {
 
     expect(body).toStrictEqual(expectedResponse);
     await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-    expect(await readProductEventHistory({ txHost, aggregateId: id })).toStrictEqual([
+    await expectEventHistory({ txHost, aggregateId: id }).toStrictEqual([
       {
         eventName: ProductEventNameEnum.PRODUCT_WAS_CREATED,
         aggregateId: id,
@@ -147,7 +147,7 @@ it.concurrent('creates a product and records an event', async () => {
 });
 ```
 
-DB assertions read through `txHost.tx`, so they see the uncommitted writes. Check the full event list for a new aggregate. For a seeded aggregate, compare event history before and after the operation to assert a single append or no change. See `test/shared/testing/expectations.ts`.
+DB assertions read through `txHost.tx`, so they see the uncommitted writes. `expectEventHistory` compares the complete ordered list and ignores generated message IDs. The default product seed has no events, so the write specs expect `[expectedEvent]` and the no-op spec expects `[]`. See `test/shared/testing/expectations.ts`.
 
 ## Read-only vs mutating tests
 

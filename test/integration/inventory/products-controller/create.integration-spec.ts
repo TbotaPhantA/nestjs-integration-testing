@@ -10,8 +10,8 @@ import { productsClient } from '../../../shared/clients/products.client.js';
 import { createTestSuite } from '../../../shared/testing/test-suite.js';
 import { isolateInTransaction } from '../../../shared/utils/isolateInTransaction.js';
 import {
+  expectEventHistory,
   expectProductInDB,
-  readProductEventHistory,
 } from '../../../shared/testing/expectations.js';
 import { ProductDtoBuilder } from '../../../shared/fixtures/builders/inventory/dto/productDto.builder.js';
 import { ProductEntityBuilder } from '../../../shared/fixtures/builders/inventory/entities/productEntity.builder.js';
@@ -65,9 +65,7 @@ describe.concurrent(ProductController.name, () => {
 
           expect(body).toStrictEqual(expectedResponse);
           await expectProductInDB({ txHost, id }).toStrictEqual(expectedEntity);
-          expect(
-            await readProductEventHistory({ txHost, aggregateId: id }),
-          ).toStrictEqual([
+          await expectEventHistory({ txHost, aggregateId: id }).toStrictEqual([
             {
               eventName: ProductEventNameEnum.PRODUCT_WAS_CREATED,
               aggregateId: id,

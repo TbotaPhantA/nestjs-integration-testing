@@ -1,5 +1,6 @@
 import { InjectionBuilder } from '../../../../utils/injectionBuilder.js';
 import { ChangeQuantityDto } from '../../../../../../src/inventory/dto/changeQuantity.dto.js';
+import { ProductEntityBuilder } from '../entities/productEntity.builder.js';
 
 export class ChangeQuantityDtoBuilder {
   static defaultAll(): InjectionBuilder<ChangeQuantityDto> {
@@ -7,7 +8,7 @@ export class ChangeQuantityDtoBuilder {
       new ChangeQuantityDto(),
     ).with({
       productId: '1',
-      quantity: 1,
+      quantity: ProductEntityBuilder.defaultAll().result.quantity,
     });
   }
 }
